@@ -1,0 +1,86 @@
+name: Benchmark (x86_64 AVX2)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout submission repo
+        uses: actions/checkout@v4
+
+      - name: Check AVX2 support
+        run: |
+          grep -o 'avx2' /proc/cpuinfo | head -1 || echo "WARNING: No AVX2!"
+          lscpu | grep -E 'Model name|CPU\(s\):|Thread'
+
+      - name: Clone competition repo (test harness)
+        run: |
+          git clone --depth 1 https://github.com/zanfranceschi/rinha-de-backend-2026.git /tmp/rinha
+
+      - name: Download pre-generated test data
+        run: |
+          gh release download v0.1.0 --repo CarlosDanielS3/rinha-2026-rust --pattern "test-data.json" --dir /tmp/rinha/test --clobber
+          ls -lh /tmp/rinha/test/test-data.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Download pre-built index
+        run: |
+          gh release download v0.1.0 --repo CarlosDanielS3/rinha-2026-rust --pattern "index.bin" --dir . --clobber
+          ls -lh index.bin
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Build and start services
+        run: |
+          docker compose --compatibility up -d --build
+          echo "Waiting for health check..."
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:9999/ready > /dev/null 2>&1; then
+              echo "API ready after $i attempts"
+              break
+            fi
+            sleep 2
+          done
+          curl -sf http://localhost:9999/ready || (docker compose logs && exit 1)
+          echo "=== Resource limits ==="
+          docker stats --no-stream --format "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}"
+
+      - name: Smoke test
+        run: |
+          curl -s -X POST http://localhost:9999/fraud-score \
+            -H 'Content-Type: application/json' \
+            -d '{"id":"smoke","transaction":{"amount":500,"installments":3,"requested_at":"2025-01-15T14:30:00Z"},"customer":{"avg_amount":200,"tx_count_24h":5,"known_merchants":["m1"]},"merchant":{"id":"m2","mcc":"5411","avg_amount":300},"terminal":{"is_online":true,"card_present":false,"km_from_home":50},"last_transaction":{"timestamp":"2025-01-15T13:00:00Z","km_from_current":100}}' | jq .
+
+      - name: Install k6
+        uses: grafana/setup-k6-action@v1
+
+      - name: Run benchmark
+        run: |
+          cd /tmp/rinha
+          K6_NO_USAGE_REPORT=true k6 run test/test.js 2>&1 | tail -30
+          echo ""
+          echo "========== RESULTS =========="
+          cat test/results.json | jq .
+
+      - name: Docker stats & logs
+        if: always()
+        run: |
+          docker stats --no-stream || true
+          echo "=== API logs ==="
+          docker compose logs api 2>&1 | tail -20
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-results
+          path: /tmp/rinha/test/results.json
+
+      - name: Cleanup
+        if: always()
+        run: docker compose --compatibility down -v

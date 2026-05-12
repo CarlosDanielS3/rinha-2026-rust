@@ -1,0 +1,31 @@
+[package]
+name = "rinha-fraud"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
+http-body-util = "0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "signal"] }
+simd-json = "0.14"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+bytes = "1"
+flate2 = "1"
+rand = "0.8"
+
+[[bin]]
+name = "rinha-fraud"
+path = "src/main.rs"
+
+[[bin]]
+name = "build-index"
+path = "src/build_index.rs"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
